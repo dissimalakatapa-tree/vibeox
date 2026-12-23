@@ -60,6 +60,21 @@ Roblox dokumentation för skapare.
 - Koppla en DualSense eller annan handkontroll till datorn och tryck på Play i Studio.
 - Studio har också en kontrollemulator och en enhetsemulator där du kan välja en TV-skärm.
 
+## Se banan utan Roblox
+
+`preview/index.html` är en 3D-förhandsvisning av banan som går att öppna i en webbläsare.
+Den ritar samma delar som spelet bygger, med samma färger och samma tempo på hindren,
+men utan Roblox ljus, figurer och fysik.
+
+Efter en ändring av banan uppdaterar du förhandsvisningen med [Lune](https://lune-org.github.io/docs):
+
+```
+lune run preview/export.luau
+```
+
+Sidan läser `preview/course.json` och behöver därför öppnas via en webbserver,
+till exempel `python3 -m http.server` i mappen `preview`.
+
 ## Filer
 
 | Fil | Vad den gör |
@@ -69,3 +84,5 @@ Roblox dokumentation för skapare.
 | `src/server/Main.server.luau` | Checkpoints, respawn, sparade framsteg, topplista |
 | `src/client/Obstacles.client.luau` | Rör på hindren och dödar spelaren vid lava |
 | `src/client/Hud.client.luau` | Text på skärmen och knappen "till checkpoint" |
+| `preview/export.luau` | Kör banbyggaren utanför Roblox och skriver `preview/course.json` |
+| `preview/index.html` | 3D-förhandsvisningen |

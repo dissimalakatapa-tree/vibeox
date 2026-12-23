@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vibe Obby banöversikt</title>
+<meta name="claude:search" content="En 3D-förhandsvisning av hinderbanan i Roblox-spelet Vibe Obby. Du snurrar och zoomar runt banan, väljer en av de tolv banorna i listan och ser hur rörliga plattformar, lava och snurrande balkar beter sig. Färgglada plattformar svävar mot en blå himmel. Kallas också obby-preview, level viewer eller bankarta.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+	/* Layout: 3D-vyn fyller hela sidan. Paneler svävar ovanpå i hörnen, banlistan längst ner. */
+	/* En enda visuell värld (dagshimmel), därför inget mörkt tema. */
+	color-scheme: light;
+	--sky-top: #3f8fe0;
+	--sky-bottom: #cfe9ff;
+	--panel: rgba(18, 34, 58, 0.82);
+	--panel-line: rgba(255, 255, 255, 0.16);
+	--ink: #f4f9ff;
+	--ink-soft: #b9cde6;
+	--accent: #ffd84a;
+	--lava: #ff3c28;
+	--font-display: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+	--font-body: "Fredoka", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+	background: linear-gradient(var(--sky-top), var(--sky-bottom));
+	color: var(--ink);
+	font-family: var(--font-body);
+	font-size: 15px;
+	line-height: 1.4;
+	overflow: hidden;
+}
+canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+.panel {
+	position: absolute;
+	background: var(--panel);
+	border: 1px solid var(--panel-line);
+	border-radius: 14px;
+	backdrop-filter: blur(6px);
+}
+#info { top: 16px; left: 16px; padding: 12px 16px 14px; max-width: min(340px, calc(100% - 32px)); }
+#info h1 { font-family: var(--font-display); font-weight: 600; font-size: 22px; margin: 0; text-wrap: balance; }
+#info .stage { margin: 2px 0 0; font-size: 17px; font-weight: 500; color: var(--accent); }
+#info .detail { margin: 6px 0 0; color: var(--ink-soft); }
+#info .note { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--panel-line); color: var(--ink-soft); font-size: 13px; }
+
+#tools { top: 16px; right: 16px; padding: 6px; display: flex; gap: 6px; }
+button {
+	font: inherit;
+	font-weight: 500;
+	color: var(--ink);
+	background: rgba(255, 255, 255, 0.1);
+	border: 1px solid transparent;
+	border-radius: 10px;
+	padding: 8px 12px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+button:hover { background: rgba(255, 255, 255, 0.2); }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"] { background: var(--accent); color: #2a2100; }
+
+#stages {
+	left: 16px; right: 16px; bottom: 16px;
+	padding: 8px;
+	display: flex; gap: 6px;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+#stages button { display: flex; align-items: center; gap: 8px; flex: none; }
+#stages .dot { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+#stages .num { font-variant-numeric: tabular-nums; }
+
+#message {
+	top: 50%; left: 50%; transform: translate(-50%, -50%);
+	padding: 16px 20px; max-width: min(420px, calc(100% - 32px)); text-align: center;
+}
+#message[hidden] { display: none; }
+
+@media (max-width: 560px) {
+	#info h1 { font-size: 18px; }
+	#info .note { display: none; }
+	#tools { top: auto; bottom: 78px; right: 16px; }
+}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D-vy av hinderbanan"></canvas>
+
+<section class="panel" id="info" aria-live="polite">
+	<h1>Vibe Obby</h1>
+	<p class="stage" id="stage-title">Hela banan</p>
+	<p class="detail" id="stage-detail"></p>
+	<p class="note">Dra för att snurra, skrolla eller nyp för att zooma, högerklicka eller dra med två fingrar för att flytta. Figuren är lika stor som en spelare.</p>
+</section>
+
+<div class="panel" id="tools">
+	<button type="button" id="overview" aria-pressed="true">Hela banan</button>
+	<button type="button" id="motion" aria-pressed="true">Rörelse på</button>
+</div>
+
+<nav class="panel" id="stages" aria-label="Välj bana"></nav>
+
+<div class="panel" id="message" hidden></div>
+
+<script type="importmap">
+{
+	"imports": {
+		"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+		"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+	}
+}
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const TAU = Math.PI * 2;
+const BLINK_WARNING = 0.7; // samma värde som i src/client/Obstacles.client.luau
+
+const KIND_NAMES = {
+	jumps: "Hopp mellan plattformar",
+	lava: "Golv med lavaränder",
+	movers: "Rörliga plattformar",
+	blinkers: "Plattformar som försvinner",
+	beam: "Smal balk",
+	spinner: "Snurrande lavabalkar",
+};
+const SHORT_NAMES = {
+	jumps: "Hopp",
+	lava: "Lava",
+	movers: "Rörliga",
+	blinkers: "Blinkande",
+	beam: "Balk",
+	spinner: "Snurrande",
+};
+const DIFFICULTY_NAMES = { 1: "lätt", 2: "medel", 3: "svår" };
+
+const canvas = document.getElementById("view");
+const stageTitle = document.getElementById("stage-title");
+const stageDetail = document.getElementById("stage-detail");
+const stageNav = document.getElementById("stages");
+const overviewButton = document.getElementById("overview");
+const motionButton = document.getElementById("motion");
+const message = document.getElementById("message");
+
+function showMessage(text) {
+	message.textContent = text;
+	message.hidden = false;
+}
+
+// ── Scen ───────────────────────────────────────────────────────────────────
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+const scene = new THREE.Scene();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8fa8c8, 1.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(-0.5, 1, -0.35);
+scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(50, 1, 1, 6000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.maxDistance = 2500;
+controls.minDistance = 8;
+
+function resize() {
+	const width = canvas.clientWidth;
+	const height = canvas.clientHeight;
+	renderer.setSize(width, height, false);
+	camera.aspect = width / Math.max(height, 1);
+	camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+resize();
+
+// Roblox CFrame:GetComponents() ger position och sedan rotationsmatrisen rad för rad.
+function matrixFromCFrame(c) {
+	return new THREE.Matrix4().set(
+		c[3], c[4], c[5], c[0],
+		c[6], c[7], c[8], c[1],
+		c[9], c[10], c[11], c[2],
+		0, 0, 0, 1,
+	);
+}
+
+function makeSign(text) {
+	const surface = document.createElement("canvas");
+	surface.width = 512;
+	surface.height = 160;
+	const ctx = surface.getContext("2d");
+	ctx.font = "600 110px Fredoka, 'Trebuchet MS', sans-serif";
+	ctx.textAlign = "center";
+	ctx.textBaseline = "middle";
+	ctx.lineJoin = "round";
+	ctx.lineWidth = 14;
+	ctx.strokeStyle = "rgba(20, 30, 50, 0.75)";
+	ctx.strokeText(text, 256, 84);
+	ctx.fillStyle = "#ffffff";
+	ctx.fillText(text, 256, 84);
+	const texture = new THREE.CanvasTexture(surface);
+	texture.colorSpace = THREE.SRGBColorSpace;
+	const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
+	sprite.scale.set(10, 3.125, 1);
+	return sprite;
+}
+
+// En blockfigur på 5 studs, ungefär som en Roblox-spelare, för att visa skalan.
+function makeFigure() {
+	const figure = new THREE.Group();
+	const add = (w, h, d, x, y, color) => {
+		const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+		mesh.position.set(x, y, 0);
+		figure.add(mesh);
+	};
+	add(0.95, 2, 0.95, -0.5, 1, 0x3d5a80);
+	add(0.95, 2, 0.95, 0.5, 1, 0x3d5a80);
+	add(2, 2, 1, 0, 3, 0xf4f4f4);
+	add(0.95, 2, 0.95, -1.5, 3, 0xf2c28b);
+	add(0.95, 2, 0.95, 1.5, 3, 0xf2c28b);
+	add(1.2, 1.2, 1.2, 0, 4.6, 0xf2c28b);
+	return figure;
+}
+
+// ── Banan ──────────────────────────────────────────────────────────────────
+
+const movers = [];
+const spinners = [];
+const blinkers = [];
+const checkpoints = []; // { position: Vector3, color: string }
+const figure = makeFigure();
+scene.add(figure);
+
+function buildCourse(course) {
+	const tags = course.tags;
+	for (const part of course.parts) {
+		const partTags = Array.isArray(part.tags) ? part.tags : [];
+		const color = new THREE.Color().setRGB(part.color[0], part.color[1], part.color[2], THREE.SRGBColorSpace);
+		const material = part.neon
+			? new THREE.MeshBasicMaterial({ color })
+			: new THREE.MeshLambertMaterial({ color });
+		const mesh = new THREE.Mesh(new THREE.BoxGeometry(part.size[0], part.size[1], part.size[2]), material);
+		mesh.matrixAutoUpdate = false;
+		mesh.matrix.copy(matrixFromCFrame(part.cframe));
+		scene.add(mesh);
+
+		const attributes = part.attributes || {};
+		const origin = attributes.Origin ? matrixFromCFrame(attributes.Origin) : mesh.matrix.clone();
+
+		if (partTags.includes(tags.Mover)) {
+			movers.push({
+				mesh, origin,
+				offset: new THREE.Vector3(...(attributes.Offset || [0, 0, 0])),
+				period: attributes.Period || 5,
+				phase: attributes.Phase || 0,
+			});
+		}
+		if (partTags.includes(tags.Spinner)) {
+			spinners.push({ mesh, origin, period: attributes.Period || 4 });
+		}
+		if (partTags.includes(tags.Blinker)) {
+			material.transparent = true;
+			blinkers.push({
+				material,
+				onTime: attributes.OnTime || 2.5,
+				offTime: attributes.OffTime || 1.5,
+				phase: attributes.Phase || 0,
+			});
+		}
+		if (part.checkpoint) {
+			const position = new THREE.Vector3(part.cframe[0], part.cframe[1], part.cframe[2]);
+			checkpoints[attributes.Index - 1] = { position };
+			if (part.sign) {
+				const sign = makeSign(part.sign);
+				sign.position.copy(position).add(new THREE.Vector3(0, 9, 0));
+				scene.add(sign);
+			}
+		}
+	}
+}
+
+const translation = new THREE.Matrix4();
+const rotation = new THREE.Matrix4();
+
+// Samma formler som spelet använder, så att tempot i förhandsvisningen stämmer.
+function animate(now) {
+	for (const mover of movers) {
+		const k = Math.sin((now / mover.period) * TAU + mover.phase);
+		translation.makeTranslation(mover.offset.x * k, mover.offset.y * k, mover.offset.z * k);
+		mover.mesh.matrix.multiplyMatrices(translation, mover.origin);
+	}
+	for (const spinner of spinners) {
+		rotation.makeRotationY(((now / spinner.period) % 1) * TAU);
+		spinner.mesh.matrix.multiplyMatrices(spinner.origin, rotation);
+	}
+	for (const blinker of blinkers) {
+		const t = (now + blinker.phase) % (blinker.onTime + blinker.offTime);
+		blinker.material.opacity = t >= blinker.onTime ? 0.12 : t >= blinker.onTime - BLINK_WARNING ? 0.5 : 1;
+	}
+}
+
+// ── Kamera och val av bana ─────────────────────────────────────────────────
+
+let stages = [];
+let selected = 0; // 0 = hela banan
+
+function frame(from, to) {
+	const target = from.clone().lerp(to, 0.5);
+	const length = from.distanceTo(to);
+	// Kameran står vid sidan av banan så att den löper från vänster till höger.
+	// På en smal skärm behövs mer avstånd för att få plats med samma sträcka.
+	const narrow = Math.max(1, 1.5 / camera.aspect);
+	const distance = (length * 0.62 + 26) * narrow;
+	// En lång sträcka ses rakt från sidan, annars hamnar ena änden utanför bilden.
+	const lean = length > 200 ? 0.05 : 0.25;
+	controls.target.copy(target);
+	camera.position.set(target.x - distance * 0.8, target.y + distance * 0.45, target.z - distance * lean);
+	controls.update();
+}
+
+function select(index) {
+	selected = index;
+	for (const button of stageNav.querySelectorAll("button")) {
+		button.setAttribute("aria-pressed", String(Number(button.dataset.index) === index));
+	}
+	overviewButton.setAttribute("aria-pressed", String(index === 0));
+
+	if (index === 0) {
+		stageTitle.textContent = "Hela banan";
+		stageDetail.textContent = `${stages.length} banor, ${Math.round(checkpoints[checkpoints.length - 1].position.z)} studs från start till mål.`;
+		frame(checkpoints[0].position, checkpoints[checkpoints.length - 1].position);
+		figure.position.copy(checkpoints[0].position);
+		return;
+	}
+	const stage = stages[index - 1];
+	const from = checkpoints[index - 1].position;
+	const to = checkpoints[index].position;
+	stageTitle.textContent = `Bana ${index} av ${stages.length}`;
+	stageDetail.textContent = `${KIND_NAMES[stage.kind] || stage.kind}, ${DIFFICULTY_NAMES[stage.difficulty] || stage.difficulty}. ${Math.round(to.z - from.z)} studs lång.`;
+	frame(from, to);
+	figure.position.copy(from);
+}
+
+function buildNav() {
+	stages.forEach((stage, i) => {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.dataset.index = String(i + 1);
+		button.setAttribute("aria-pressed", "false");
+		const dot = document.createElement("span");
+		dot.className = "dot";
+		// Samma färgformel som ObbyBuilder: Color3.fromHSV(i / antal, 0.55, 0.95)
+		const color = new THREE.Color();
+		const s = 0.55, v = 0.95, l = v * (1 - s / 2);
+		color.setHSL(i / stages.length, (v - l) / Math.min(l, 1 - l), l, THREE.SRGBColorSpace);
+		dot.style.background = `#${color.getHexString(THREE.SRGBColorSpace)}`;
+		const label = document.createElement("span");
+		label.className = "num";
+		label.textContent = `${i + 1}. ${SHORT_NAMES[stage.kind] || stage.kind}`;
+		button.append(dot, label);
+		button.addEventListener("click", () => select(i + 1));
+		stageNav.append(button);
+	});
+}
+
+overviewButton.addEventListener("click", () => select(0));
+
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+let moving = !reducedMotion;
+function showMotionState() {
+	motionButton.setAttribute("aria-pressed", String(moving));
+	motionButton.textContent = moving ? "Rörelse på" : "Rörelse av";
+}
+motionButton.addEventListener("click", () => {
+	moving = !moving;
+	showMotionState();
+});
+showMotionState();
+
+// ── Start ──────────────────────────────────────────────────────────────────
+
+let clock = 0;
+let last = performance.now();
+function tick(time) {
+	const delta = Math.min((time - last) / 1000, 0.1);
+	last = time;
+	if (moving) clock += delta;
+	animate(clock);
+	controls.update();
+	renderer.render(scene, camera);
+	requestAnimationFrame(tick);
+}
+
+try {
+	const response = await fetch("course.json");
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	const course = await response.json();
+	stages = course.stages;
+	buildCourse(course);
+	buildNav();
+	select(0);
+	requestAnimationFrame(tick);
+} catch (error) {
+	showMessage(`Kunde inte läsa banan (course.json): ${error.message}. Kör "lune run preview/export.luau" och ladda om sidan.`);
+}
+</script>
+</body>
+</html>
